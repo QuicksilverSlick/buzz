@@ -212,9 +212,29 @@ pub(crate) fn agent_error_from_json(error: &serde_json::Value) -> AcpError {
     }
 }
 
-fn build_initialize_params() -> serde_json::Value {
+/// The adapter family a spawn command names, from its normalized identity.
+fn standard_adapter_kind(command: &str) -> Option<StandardAdapterKind> {
+    match crate::config::normalize_agent_command_identity(command).as_str() {
+        "claude-agent-acp" | "claude-code-acp" | "claude-code" | "claudecode" => {
+            Some(StandardAdapterKind::Claude)
+        }
+        "codex" | "codex-acp" => Some(StandardAdapterKind::Codex),
+        _ => None,
+    }
+}
+
+/// Claude adapters get ACP v1: claude-agent-acp 0.112+ routes a request for
+/// v2 to its strict v2 core, which rejects these v1-shaped params (-32602),
+/// and earlier releases answered v1 whatever was asked. Everyone else keeps
+/// the v2 pin.
+fn build_initialize_params(standard_adapter: Option<StandardAdapterKind>) -> serde_json::Value {
+    let protocol_version = if standard_adapter == Some(StandardAdapterKind::Claude) {
+        1
+    } else {
+        2
+    };
     serde_json::json!({
-        "protocolVersion": 2,
+        "protocolVersion": protocol_version,
         "clientCapabilities": build_client_capabilities(),
         "clientInfo": {
             "name": "buzz-acp",
@@ -803,14 +823,7 @@ impl AcpClient {
         // console-subsystem child process spawned from a GUI/non-console parent.
         configure_no_window(&mut cmd);
 
-        let standard_adapter =
-            match crate::config::normalize_agent_command_identity(command).as_str() {
-                "claude-agent-acp" | "claude-code-acp" | "claude-code" | "claudecode" => {
-                    Some(StandardAdapterKind::Claude)
-                }
-                "codex" | "codex-acp" => Some(StandardAdapterKind::Codex),
-                _ => None,
-            };
+        let standard_adapter = standard_adapter_kind(command);
         crate::factory::apply_launch_env(&mut cmd, launch_env);
         cmd.env_remove(launch::PREFIX_ENV);
         let claude_thinking_summaries = standard_adapter == Some(StandardAdapterKind::Claude)
@@ -907,7 +920,8 @@ impl AcpClient {
     pub async fn initialize(&mut self) -> Result<serde_json::Value, AcpError> {
         // Requesting version 2 is an intentional temporary pin — we are squatting
         // on ACP v2 ahead of the upstream ACP RFD. Revisit when that RFD merges.
-        let params = build_initialize_params();
+        // Claude adapters are the exception: see `build_initialize_params`.
+        let params = build_initialize_params(self.standard_adapter);
         let result = self.send_request("initialize", params).await?;
         self.steering_supported = result
             .pointer("/_meta/steering/supported")
@@ -5465,6 +5479,22 @@ mod tests {
             Some(true),
             "goose customNotifications capability must be advertised"
         );
+    }
+
+    /// claude-agent-acp 0.112 rejects a v2 request with these params, so Claude
+    /// adapters (including the Windows npm shim) get v1; everyone else keeps v2.
+    #[test]
+    fn initialize_speaks_v1_to_claude_adapters_only() {
+        let version = |command: &str| {
+            build_initialize_params(standard_adapter_kind(command))["protocolVersion"].as_u64()
+        };
+        assert_eq!(version("claude-agent-acp"), Some(1));
+        assert_eq!(version(r"C:\npm\claude-agent-acp.cmd"), Some(1));
+        assert_eq!(version("codex-acp"), Some(2));
+        assert_eq!(version("goose"), Some(2));
+        let claude = build_initialize_params(Some(StandardAdapterKind::Claude));
+        assert_eq!(claude["clientCapabilities"], build_client_capabilities());
+        assert_eq!(claude["clientInfo"]["name"].as_str(), Some("buzz-acp"));
     }
 
     #[test]

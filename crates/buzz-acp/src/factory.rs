@@ -202,6 +202,9 @@ pub(crate) fn classify(error: &AcpError, now: DateTime<Utc>) -> Failure {
         Some("authentication_failed" | "oauth_org_not_allowed")
     ) || codex == Some("unauthorized")
         || AUTH_PREFIXES.iter().any(|p| text.starts_with(p))
+        // ACP's own auth_required error (claude-agent-acp 0.112+ on "run /login").
+        || (matches!(error, AcpError::AgentError { code: -32000, .. })
+            && text.starts_with("Authentication required"))
     {
         Class::SignIn
     } else if kind == Some("rate_limit")
@@ -1794,6 +1797,35 @@ mod tests {
         }
         let io = AcpError::Io(std::io::Error::other("pipe broke"));
         assert_eq!(classify(&io, oct16()).class, Class::Other);
+    }
+
+    /// claude-agent-acp 0.112 fails a "run /login" turn with ACP's bare
+    /// auth_required error (no errorKind); the pool must still see a sign-in.
+    #[test]
+    fn classify_acp_auth_required_as_sign_in() {
+        let class = |error: serde_json::Value| {
+            classify(&crate::acp::agent_error_from_json(&error), oct16()).class
+        };
+        assert_eq!(
+            class(serde_json::json!({"code": -32000, "message": "Authentication required"})),
+            Class::SignIn
+        );
+        assert_eq!(
+            class(serde_json::json!({"code": -32000,
+                "message": "Authentication required: gateway sign-in required",
+                "data": {"startupFailureReason": "gateway_signin_required"}})),
+            Class::SignIn
+        );
+        assert_eq!(
+            class(serde_json::json!({"code": -32000, "message": "Server error"})),
+            Class::Other
+        );
+        // The same words under another code are text, not ACP's error.
+        assert_eq!(
+            class(serde_json::json!({"code": -32603,
+                "message": "Internal error: Authentication required"})),
+            Class::Other
+        );
     }
 
     /// Only the adapter's own `errorKind` / `codexErrorInfo` fields name a
