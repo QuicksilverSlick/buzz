@@ -696,9 +696,18 @@ test("a receipt shows the request, the answer and the outcome as inert text", as
     screen.getByTestId("bench-card-answered").textContent,
     /^Answered: 1\. Send the new email · Craig · \S/,
   );
+  // The outcome's own title leads the card; the question follows as asked.
+  assert.equal(
+    screen.getByTestId("bench-card-headline").textContent,
+    "Sent the **new** email",
+  );
+  assert.equal(
+    screen.getByTestId("bench-card-asked").textContent,
+    "Asked: Send the <b>new</b> email?",
+  );
   const outcome = screen.getByTestId("bench-card-outcome");
   assert.match(outcome.textContent, /^Outcome · \S/);
-  assert.ok(outcome.textContent.includes("Sent the **new** email"));
+  assert.ok(!outcome.textContent.includes("Sent the **new** email"));
   assert.ok(outcome.textContent.includes("<img src=x onerror=alert(1)>"));
   assert.ok(outcome.textContent.includes("Decided by claude"));
   assert.deepEqual(
@@ -706,6 +715,56 @@ test("a receipt shows the request, the answer and the outcome as inert text", as
     ["https://github.com/x/y/pull/9"],
   );
   assert.equal(screen.queryByRole("button", { name: /^Other: reply/ }), null);
+});
+
+test("a closed card heads with its closing title, not its question's 'waits for you'", async () => {
+  const request = card({
+    kind: "pending",
+    title: "talos PR 2 waits for you, read first: Fork and rename",
+    options: ["Ship it", "Hold"],
+    cardEventId: null,
+  });
+  const closed = (title) =>
+    card({
+      kind: "status",
+      state: "done",
+      severity: null,
+      options: [],
+      title,
+      body: "Shipped: pull request 2 rode a train into main.",
+      request,
+    });
+  let view;
+  await act(async () => {
+    view = render(
+      wrap(benchCard({ card: closed("Shipped: talos PR 2: Fork and rename") })),
+    );
+  });
+  const root = view.container.querySelector("[data-testid='bench-card']");
+  const titles = [...root.querySelectorAll("p.font-semibold")].map(
+    (p) => p.textContent,
+  );
+  assert.deepEqual(titles, ["Shipped: talos PR 2: Fork and rename"]);
+  assert.equal(
+    screen.getByTestId("bench-card-asked").textContent,
+    "Asked: talos PR 2 waits for you, read first: Fork and rename",
+  );
+  const outcome = screen.getByTestId("bench-card-outcome");
+  assert.ok(outcome.textContent.includes("rode a train into main"));
+  assert.ok(!outcome.textContent.includes("Shipped: talos PR 2"));
+  view.unmount();
+
+  // A close that kept the question's title (any card from before the kit
+  // retitled its closes) shows as it always did: question, then outcome.
+  const same = request.title;
+  await act(async () => {
+    view = render(wrap(benchCard({ card: closed(same) })));
+  });
+  assert.equal(screen.queryByTestId("bench-card-headline"), null);
+  assert.equal(screen.queryByTestId("bench-card-asked"), null);
+  assert.ok(
+    screen.getByTestId("bench-card-outcome").textContent.includes(same),
+  );
 });
 
 test("a receipt's header shows where the decision stands, not the request's urgency", async () => {

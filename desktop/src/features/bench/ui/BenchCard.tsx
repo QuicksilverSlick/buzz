@@ -364,6 +364,9 @@ function BenchReceiptCard({
   if (!receipt) return null;
   const { request } = receipt;
   const options = benchOptionViews(request, INITIAL_BENCH_ANSWER_STATE, false);
+  // A closing title of its own ("Shipped: ...") leads, so a closed card never
+  // heads with its question's "waits for you"; the question follows as asked.
+  const now = card.title && card.title !== request.title ? card.title : null;
   return (
     <Card
       className="mt-1 max-w-[min(100%,36rem)] px-3 py-2.5"
@@ -372,7 +375,15 @@ function BenchReceiptCard({
     >
       {/* The header says where the decision stands now, not what it was. */}
       <BenchCardHeader card={card} projectLabel={projectLabel} />
-      <BenchCardText card={request} />
+      {now ? (
+        <p
+          className="mt-1.5 text-message font-semibold text-foreground [overflow-wrap:anywhere]"
+          data-testid="bench-card-headline"
+        >
+          {now}
+        </p>
+      ) : null}
+      <BenchCardText card={request} titleAs={now ? "asked" : "heading"} />
       {options.length > 0 ? (
         <fieldset
           aria-label="Options"
@@ -400,7 +411,7 @@ function BenchReceiptCard({
         data-testid="bench-card-outcome"
       >
         <p className="text-xs text-muted-foreground">{receipt.outcomeLine}</p>
-        <BenchCardText card={card} />
+        <BenchCardText card={card} titleAs={now ? "hidden" : "heading"} />
       </section>
       <BenchCardFooter card={card} onOpenThread={onOther} />
     </Card>
@@ -581,15 +592,31 @@ function BenchCardHeader({
   );
 }
 
-function BenchCardText({ card }: { card: BenchCardData }) {
+/** titleAs: "asked" is a receipt's question under its own headline, "hidden" one already shown. */
+function BenchCardText({
+  card,
+  titleAs = "heading",
+}: {
+  card: BenchCardData;
+  titleAs?: "heading" | "asked" | "hidden";
+}) {
   const deadline = benchDeadlineSeconds(card.deadline);
   const links = safeBenchLinks(card.links);
   const layout = benchCardLayout(card);
   return (
     <>
-      <p className="mt-1.5 text-message font-semibold text-foreground [overflow-wrap:anywhere]">
-        {card.title}
-      </p>
+      {titleAs === "heading" ? (
+        <p className="mt-1.5 text-message font-semibold text-foreground [overflow-wrap:anywhere]">
+          {card.title}
+        </p>
+      ) : titleAs === "asked" ? (
+        <p
+          className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+          data-testid="bench-card-asked"
+        >
+          Asked: {card.title}
+        </p>
+      ) : null}
       <BenchCardBlocks
         blocks={layout.blocks}
         className="mt-2 text-message text-foreground/90"
