@@ -130,9 +130,11 @@ export const BENCH_KEY_LABELS: ReadonlyArray<{
   },
   {
     chips: [
+      { label: "Asked: …", variant: null },
       { label: "Answered: …", variant: null },
       { label: "Outcome · …", variant: null },
     ],
-    meaning: "A closed card: what was answered, by whom, and how it ended.",
+    meaning:
+      "A closed card: how it ended on top when it says so, then what was asked, what was answered, by whom, and the outcome.",
   },
 ];

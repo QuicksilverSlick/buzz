@@ -366,7 +366,10 @@ function BenchReceiptCard({
   const options = benchOptionViews(request, INITIAL_BENCH_ANSWER_STATE, false);
   // A closing title of its own ("Shipped: ...") leads, so a closed card never
   // heads with its question's "waits for you"; the question follows as asked.
-  const now = card.title && card.title !== request.title ? card.title : null;
+  // Trimmed: the Bench stores titles as written, and a blank or space-only
+  // difference is no title of its own.
+  const closing = card.title.trim();
+  const now = closing && closing !== request.title.trim() ? card.title : null;
   return (
     <Card
       className="mt-1 max-w-[min(100%,36rem)] px-3 py-2.5"
@@ -428,7 +431,9 @@ type BenchRetiredPost = {
  * A replaced post in the card's layout, from its own text: the owner
  * replied to that wording, never the live card's. Read-only: no answer
  * buttons, no Other, no line on how to answer; its other lines as posted,
- * a receipt's Outcome as the receipt card has it. It links the live card
+ * a receipt's Outcome a section of its own. A receipt keeps the post's
+ * order (question first), not the receipt card's closing headline: it is
+ * the wording the owner saw. It links the live card
  * when there is one; with none, nothing is asked again yet.
  */
 function BenchRetiredCard({
@@ -609,7 +614,7 @@ function BenchCardText({
         <p className="mt-1.5 text-message font-semibold text-foreground [overflow-wrap:anywhere]">
           {card.title}
         </p>
-      ) : titleAs === "asked" ? (
+      ) : titleAs === "asked" && card.title.trim() ? (
         <p
           className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]"
           data-testid="bench-card-asked"

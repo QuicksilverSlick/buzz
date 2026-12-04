@@ -755,16 +755,20 @@ test("a closed card heads with its closing title, not its question's 'waits for 
   view.unmount();
 
   // A close that kept the question's title (any card from before the kit
-  // retitled its closes) shows as it always did: question, then outcome.
-  const same = request.title;
-  await act(async () => {
-    view = render(wrap(benchCard({ card: closed(same) })));
-  });
-  assert.equal(screen.queryByTestId("bench-card-headline"), null);
-  assert.equal(screen.queryByTestId("bench-card-asked"), null);
-  assert.ok(
-    screen.getByTestId("bench-card-outcome").textContent.includes(same),
-  );
+  // retitled its closes), or differs only in spaces, shows as it always did:
+  // the question bold on top, then the outcome.
+  for (const title of [request.title, `${request.title} `, "  "]) {
+    await act(async () => {
+      view = render(wrap(benchCard({ card: closed(title) })));
+    });
+    const top = view.container.querySelector(
+      "[data-testid='bench-card'] p.font-semibold",
+    );
+    assert.equal(top.textContent, request.title, JSON.stringify(title));
+    assert.equal(screen.queryByTestId("bench-card-headline"), null);
+    assert.equal(screen.queryByTestId("bench-card-asked"), null);
+    view.unmount();
+  }
 });
 
 test("a receipt's header shows where the decision stands, not the request's urgency", async () => {
