@@ -364,6 +364,12 @@ function BenchReceiptCard({
   if (!receipt) return null;
   const { request } = receipt;
   const options = benchOptionViews(request, INITIAL_BENCH_ANSWER_STATE, false);
+  // A closing title of its own ("Shipped: ...") leads, so a closed card never
+  // heads with its question's "waits for you"; the question follows as asked.
+  // Trimmed: the Bench stores titles as written, and a blank or space-only
+  // difference is no title of its own.
+  const closing = card.title.trim();
+  const now = closing && closing !== request.title.trim() ? card.title : null;
   return (
     <Card
       className="mt-1 max-w-[min(100%,36rem)] px-3 py-2.5"
@@ -372,7 +378,15 @@ function BenchReceiptCard({
     >
       {/* The header says where the decision stands now, not what it was. */}
       <BenchCardHeader card={card} projectLabel={projectLabel} />
-      <BenchCardText card={request} />
+      {now ? (
+        <p
+          className="mt-1.5 text-message font-semibold text-foreground [overflow-wrap:anywhere]"
+          data-testid="bench-card-headline"
+        >
+          {now}
+        </p>
+      ) : null}
+      <BenchCardText card={request} titleAs={now ? "asked" : "heading"} />
       {options.length > 0 ? (
         <fieldset
           aria-label="Options"
@@ -400,7 +414,7 @@ function BenchReceiptCard({
         data-testid="bench-card-outcome"
       >
         <p className="text-xs text-muted-foreground">{receipt.outcomeLine}</p>
-        <BenchCardText card={card} />
+        <BenchCardText card={card} titleAs={now ? "hidden" : "heading"} />
       </section>
       <BenchCardFooter card={card} onOpenThread={onOther} />
     </Card>
@@ -417,7 +431,9 @@ type BenchRetiredPost = {
  * A replaced post in the card's layout, from its own text: the owner
  * replied to that wording, never the live card's. Read-only: no answer
  * buttons, no Other, no line on how to answer; its other lines as posted,
- * a receipt's Outcome as the receipt card has it. It links the live card
+ * a receipt's Outcome a section of its own. A receipt keeps the post's
+ * order (question first), not the receipt card's closing headline: it is
+ * the wording the owner saw. It links the live card
  * when there is one; with none, nothing is asked again yet.
  */
 function BenchRetiredCard({
@@ -581,15 +597,31 @@ function BenchCardHeader({
   );
 }
 
-function BenchCardText({ card }: { card: BenchCardData }) {
+/** titleAs: "asked" is a receipt's question under its own headline, "hidden" one already shown. */
+function BenchCardText({
+  card,
+  titleAs = "heading",
+}: {
+  card: BenchCardData;
+  titleAs?: "heading" | "asked" | "hidden";
+}) {
   const deadline = benchDeadlineSeconds(card.deadline);
   const links = safeBenchLinks(card.links);
   const layout = benchCardLayout(card);
   return (
     <>
-      <p className="mt-1.5 text-message font-semibold text-foreground [overflow-wrap:anywhere]">
-        {card.title}
-      </p>
+      {titleAs === "heading" ? (
+        <p className="mt-1.5 text-message font-semibold text-foreground [overflow-wrap:anywhere]">
+          {card.title}
+        </p>
+      ) : titleAs === "asked" && card.title.trim() ? (
+        <p
+          className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+          data-testid="bench-card-asked"
+        >
+          Asked: {card.title}
+        </p>
+      ) : null}
       <BenchCardBlocks
         blocks={layout.blocks}
         className="mt-2 text-message text-foreground/90"
