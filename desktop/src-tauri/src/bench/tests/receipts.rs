@@ -3,10 +3,17 @@
 //! relay and Bench harness are in scope.
 
 use super::answers::{last_query, reply, tap, ITEM};
+use super::channels::edits;
 use super::*;
 
 pub(super) fn close_out(b: &Bench, title: &str) {
+    close_out_as(b, title, "current");
+}
+
+/// A close-out of `validity`: "superseded" is the kit retiring a receipt.
+fn close_out_as(b: &Bench, title: &str, validity: &str) {
     let drop = drop_json(&[
+        ("validity", json!(validity)),
         ("kind", json!("decision")),
         ("decidedBy", json!("claude")),
         ("severity", Value::Null),
@@ -229,4 +236,61 @@ async fn recovered_orphans_are_deleted_only_when_untouched() {
         let posted = b.card(&format!("orchestrator/{id}")).event_id;
         assert_ne!(posted, orphan.id.to_hex());
     }
+}
+
+#[tokio::test]
+async fn retiring_a_receipt_costs_no_edit_and_no_watch() {
+    let mut b = seeded_bench(Gate::Open, &[]).await;
+    let card = b.card(ITEM).event_id;
+    // The first close-out of the live card is still edited into its receipt.
+    let before = b.posts().len();
+    close_out(&b, "Moved the relay");
+    b.settle(3).await;
+    assert_eq!(edits(&b, before, &card).len(), 1);
+    let watches = |b: &Bench| -> Vec<(String, u64, bool)> {
+        let r = b.s.replaced.iter();
+        r.map(|r| (r.card.event_id.clone(), r.at, r.watch))
+            .collect()
+    };
+    let watched = watches(&b);
+    assert!(watched.iter().any(|(id, _, w)| *id == card && *w));
+    // The kit retiring it edits nothing, watches nothing new and keeps the
+    // Outcome time; the board drops its line.
+    b.now += 60;
+    let before = b.posts().len();
+    close_out_as(&b, "Moved the relay", "superseded");
+    b.settle(3).await;
+    assert!(edits(&b, before, &card).is_empty());
+    assert_eq!(watches(&b), watched);
+    let item = &b.s.items[ITEM];
+    assert_eq!(item.validity, Validity::Superseded);
+    assert_eq!(item.card.as_ref().unwrap().hash, card_hash(item));
+    assert_eq!(item.card.as_ref().unwrap().event_id, card);
+    let board = b.s.board.as_ref().unwrap().event_id.clone();
+    assert!(!edits(&b, before, &board).is_empty());
+    assert!(!b.kinds()[before..].iter().any(|k| matches!(k, 5 | 9)));
+}
+
+#[tokio::test]
+async fn a_failed_board_still_lets_the_tick_finish() {
+    let mut b = seeded_bench(Gate::Open, &[]).await;
+    let card = b.card(ITEM).event_id;
+    let board = b.s.board.as_ref().unwrap().event_id.clone();
+    *b.relay.post_down.lock().unwrap() = Some(board.clone());
+    let before = b.posts().len();
+    close_out(&b, "Moved the relay");
+    // lastError still names the board, the owner's alarm...
+    let e = b.tick().await.unwrap_err();
+    assert!(e.starts_with("board: "), "{e}");
+    // ...and the old posts' step after it still ran: the receipt is edited.
+    assert_eq!(edits(&b, before, &board).len(), 1);
+    assert_eq!(edits(&b, before, &card).len(), 1);
+    // Once the relay takes it, the board is edited and the tick is clean.
+    *b.relay.post_down.lock().unwrap() = None;
+    let before = b.posts().len();
+    b.tick().await.unwrap();
+    let board = edits(&b, before, &board);
+    assert_eq!(board.len(), 1);
+    let text = board[0]["content"].as_str().unwrap();
+    assert_eq!(board_hash(text), b.s.board.as_ref().unwrap().hash);
 }

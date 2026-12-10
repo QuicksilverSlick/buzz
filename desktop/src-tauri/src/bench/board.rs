@@ -20,10 +20,10 @@ const _: () = assert!(BOARD_MAX_BYTES + 1024 <= crate::events::MAX_CONTENT_BYTES
 /// Board text. Stale and superseded items are folded (not rendered).
 /// `queued`: open cards waiting for a `MAX_CARDS` slot (`BenchState::queued`).
 /// `tail`: the caller's alarm sections, printed last and counted in the
-/// budget. Past `BOARD_MAX_BYTES` it leaves lines off, oldest first: Status,
-/// Decisions, Answered, then the lowest in line of Waiting and Needs you, and
-/// says so. The fold reads only items and `tail`, never the clock, so it
-/// changes the hash only when they change.
+/// budget. Past `BOARD_MAX_BYTES` it leaves lines off, oldest first: closed
+/// Status, live Status, Decisions, Answered, then the lowest in line of
+/// Waiting and Needs you, and says so. The fold reads only items and `tail`,
+/// never the clock, so it changes the hash only when they change.
 pub(crate) fn render_board(
     items: &[&Item],
     queued: &[String],
@@ -56,7 +56,10 @@ pub(crate) fn render_board(
     let mut decisions = current(ItemKind::Decision);
     decisions.sort_by_key(age);
     let mut status = current(ItemKind::Status);
-    status.sort_by_key(age);
+    // Every closed line folds before any live one (blocked, in progress, or
+    // no state at all), so an open problem is never the line left off.
+    let live = |i: &&Item| !matches!(i.state, Some(StatusState::Done | StatusState::Inactive));
+    status.sort_by_key(|i| (live(i), age(i)));
 
     let mut out = format!(
         "Bench \u{b7} as of {hhmm} \u{b7} needs you: {}",
@@ -245,10 +248,10 @@ pub(crate) fn render_board(
     .map(|(n, name)| format!("{n} {name}"))
     .collect();
     let why = format!(
-        "- Left off, oldest first: {}. One message holds at most {} KB, so this board stops \
-         at {} KB. Every one is still on the desktop Bench page, and any card it has is still \
-         posted in its channel. If this count keeps growing, closed items are not being \
-         retired.",
+        "- Left off, closed and oldest first: {}. One message holds at most {} KB, so this \
+         board stops at {} KB. Every one is still on the desktop Bench page, and any card it \
+         has is still posted in its channel. If this count keeps growing, closed items are not \
+         being retired.",
         counts.join(", "),
         crate::events::MAX_CONTENT_BYTES / 1024,
         BOARD_MAX_BYTES / 1024

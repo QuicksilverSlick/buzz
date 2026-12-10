@@ -374,8 +374,8 @@ fn bad_thread(e: &str) -> bool {
 /// stale or closed out, to become an old post (`replaced`), so only a recovered
 /// orphan nobody touched is ever deleted. Every post made once a card's own id
 /// is known links its thread.
-/// An owner's notice that fails to go again lands in `failed`, for
-/// lastError, and the rest goes on.
+/// An owner's notice that fails to go again, or the board's post or edit,
+/// lands in `failed`, for lastError, and the rest goes on.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn publish(
     ctx: &Ctx<'_>,
@@ -473,10 +473,12 @@ pub(super) async fn publish(
 
     // (a2b) A close-out keeps the card, owed its edit to the receipt
     // (`replaced`), with the answer and this drop as its Outcome. A later
-    // close-out edits it again.
+    // close-out edits it again, unless it only retires the receipt (no longer
+    // Current, its card past its first close-out): that costs no edit, no
+    // 24 h watch, and leaves the Outcome time alone.
     for id in s.items.keys().cloned().collect::<Vec<_>>() {
         let item = &s.items[&id];
-        let (Some(_), Some(card)) = (&item.request, &item.card) else {
+        let (Some(request), Some(card)) = (&item.request, &item.card) else {
             continue;
         };
         let hash = item::card_hash(item);
@@ -485,7 +487,9 @@ pub(super) async fn publish(
         if card.hash == hash || !channel_ready(s, item) {
             continue;
         }
-        super::replaced::receipt(s, &id, now);
+        if item.validity == item::Validity::Current || same_drop(card, request) {
+            super::replaced::receipt(s, &id, now);
+        }
         let i = s.items.get_mut(&id).expect("receipt id");
         i.card.as_mut().expect("receipt card").hash = hash;
     }
@@ -886,8 +890,10 @@ pub(super) async fn publish(
             return Ok(());
         }
         let marker = format!("bench:board@{hash}");
-        match post_message(ctx, s, &bench, &text, &[], None, marker, Vec::new(), now).await? {
-            Outcome::Accepted { event_id } => {
+        // A board that fails goes in `failed`, lastError all the same (the
+        // owner's alarm), and the rest of the tick still runs.
+        match post_message(ctx, s, &bench, &text, &[], None, marker, Vec::new(), now).await {
+            Ok(Outcome::Accepted { event_id }) => {
                 let old = s.board.replace(Posted {
                     event_id,
                     created_at: s.last_created_at,
@@ -897,10 +903,13 @@ pub(super) async fn publish(
                 });
                 s.board_dirty = false;
                 if let Some(old) = old {
-                    delete(ctx, s, &bench, &old.event_id, now).await?;
+                    if let Err(e) = delete(ctx, s, &bench, &old.event_id, now).await {
+                        failed.push(format!("board: the old board did not go: {e}"));
+                    }
                 }
             }
-            Outcome::Duplicate => s.needs_rebuild = true,
+            Ok(Outcome::Duplicate) => s.needs_rebuild = true,
+            Err(e) => failed.push(format!("board: {e}")),
         }
     } else if let Some(board_id) = s
         .board
@@ -919,7 +928,7 @@ pub(super) async fn publish(
                 s.board = None;
                 s.board_dirty = true;
             }
-            Err(e) => return Err(e),
+            Err(e) => failed.push(format!("board: {e}")),
         }
     }
     Ok(())
