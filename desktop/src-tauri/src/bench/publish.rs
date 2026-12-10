@@ -374,8 +374,8 @@ fn bad_thread(e: &str) -> bool {
 /// stale or closed out, to become an old post (`replaced`), so only a recovered
 /// orphan nobody touched is ever deleted. Every post made once a card's own id
 /// is known links its thread.
-/// An owner's notice that fails to go again lands in `failed`, for
-/// lastError, and the rest goes on.
+/// An owner's notice that fails to go again, or the board's post, edit or
+/// the old board's delete, lands in `failed`, for lastError, and the rest goes on.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn publish(
     ctx: &Ctx<'_>,
@@ -473,10 +473,12 @@ pub(super) async fn publish(
 
     // (a2b) A close-out keeps the card, owed its edit to the receipt
     // (`replaced`), with the answer and this drop as its Outcome. A later
-    // close-out edits it again.
+    // close-out edits it again, unless it only retires the receipt (no longer
+    // Current, its card past its first close-out): that costs no edit, no
+    // 24 h watch, and leaves the Outcome time alone.
     for id in s.items.keys().cloned().collect::<Vec<_>>() {
         let item = &s.items[&id];
-        let (Some(_), Some(card)) = (&item.request, &item.card) else {
+        let (Some(request), Some(card)) = (&item.request, &item.card) else {
             continue;
         };
         let hash = item::card_hash(item);
@@ -485,7 +487,12 @@ pub(super) async fn publish(
         if card.hash == hash || !channel_ready(s, item) {
             continue;
         }
-        super::replaced::receipt(s, &id, now);
+        // A retiring re-drop (not Current) of a card that already shows its
+        // outcome takes no edit and no watch, so any new text it carries is not
+        // shown on the card.
+        if item.validity == item::Validity::Current || same_drop(card, request) {
+            super::replaced::receipt(s, &id, now);
+        }
         let i = s.items.get_mut(&id).expect("receipt id");
         i.card.as_mut().expect("receipt card").hash = hash;
     }
@@ -847,13 +854,13 @@ pub(super) async fn publish(
 
     // (e) The board: reposted after any card change or daily, edited in place
     // for a text-only change so it keeps its id and stays newest.
-    let all: Vec<&item::Item> = s.items.values().collect();
-    let mut text = item::render_board(&all, &s.queued, &s.channel_id, hhmm, now);
+    // The alarms go last, inside the board's byte budget (`render_board`).
+    let mut tail = String::new();
     let refused = s
         .channels
         .iter()
         .filter_map(|(ch, c)| Some(format!("- {ch}: {}", c.refused.as_ref()?)));
-    item::section(&mut text, "Cards refused", refused);
+    item::section(&mut tail, "Cards refused", refused);
     // Every limit has an alarm: the cap says what it holds back, and why.
     let n = s.queued.len();
     let why = format!(
@@ -864,12 +871,14 @@ pub(super) async fn publish(
         MAX_CARDS + OVER_CAP
     );
     item::section(
-        &mut text,
+        &mut tail,
         &format!("Card slots: {used} of {MAX_CARDS} in use, {n} queued"),
         (n > 0 || used > MAX_CARDS).then_some(why).into_iter(),
     );
     let old = super::replaced::alarm(s, now);
-    item::section(&mut text, "Old cards", old.into_iter());
+    item::section(&mut tail, "Old cards", old.into_iter());
+    let all: Vec<&item::Item> = s.items.values().collect();
+    let text = item::render_board(&all, &s.queued, &s.channel_id, hhmm, now, &tail);
     let hash = item::board_hash(&text);
     let aged = s
         .board
@@ -884,8 +893,10 @@ pub(super) async fn publish(
             return Ok(());
         }
         let marker = format!("bench:board@{hash}");
-        match post_message(ctx, s, &bench, &text, &[], None, marker, Vec::new(), now).await? {
-            Outcome::Accepted { event_id } => {
+        // A board that fails goes in `failed`, lastError all the same (the
+        // owner's alarm), and the rest of the tick still runs.
+        match post_message(ctx, s, &bench, &text, &[], None, marker, Vec::new(), now).await {
+            Ok(Outcome::Accepted { event_id }) => {
                 let old = s.board.replace(Posted {
                     event_id,
                     created_at: s.last_created_at,
@@ -895,10 +906,13 @@ pub(super) async fn publish(
                 });
                 s.board_dirty = false;
                 if let Some(old) = old {
-                    delete(ctx, s, &bench, &old.event_id, now).await?;
+                    if let Err(e) = delete(ctx, s, &bench, &old.event_id, now).await {
+                        failed.push(format!("board: the old board did not go: {e}"));
+                    }
                 }
             }
-            Outcome::Duplicate => s.needs_rebuild = true,
+            Ok(Outcome::Duplicate) => s.needs_rebuild = true,
+            Err(e) => failed.push(format!("board: {e}")),
         }
     } else if let Some(board_id) = s
         .board
@@ -917,7 +931,7 @@ pub(super) async fn publish(
                 s.board = None;
                 s.board_dirty = true;
             }
-            Err(e) => return Err(e),
+            Err(e) => failed.push(format!("board: {e}")),
         }
     }
     Ok(())

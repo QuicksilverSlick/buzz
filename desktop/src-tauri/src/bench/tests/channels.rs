@@ -742,7 +742,7 @@ pub(super) fn edit_people(b: &Bench, f: impl FnOnce(&mut Vec<Value>)) {
 }
 
 /// The edits of `card` since post `before`.
-fn edits(b: &Bench, before: usize, card: &str) -> Vec<Value> {
+pub(super) fn edits(b: &Bench, before: usize, card: &str) -> Vec<Value> {
     b.posts()[before..]
         .iter()
         .filter(|(e, _)| e["kind"] == 40003 && tag_value(e, "e").as_deref() == Some(card))
