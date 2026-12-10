@@ -57,7 +57,7 @@ pub(crate) fn render_board(
     decisions.sort_by_key(age);
     let mut status = current(ItemKind::Status);
     // Every closed line folds before any live one (blocked, in progress, or
-    // no state at all), so an open problem is never the line left off.
+    // no state at all), so an open problem folds only after every closed line.
     let live = |i: &&Item| !matches!(i.state, Some(StatusState::Done | StatusState::Inactive));
     status.sort_by_key(|i| (live(i), age(i)));
 
@@ -248,7 +248,8 @@ pub(crate) fn render_board(
     .map(|(n, name)| format!("{n} {name}"))
     .collect();
     let why = format!(
-        "- Left off, closed and oldest first: {}. One message holds at most {} KB, so this \
+        "- Left off to fit: {} (closed Status first, then the oldest; Waiting, the lowest in line). One message holds at most {} KB, \
+         so this \
          board stops at {} KB. Every one is still on the desktop Bench page, and any card it \
          has is still posted in its channel. If this count keeps growing, closed items are not \
          being retired.",

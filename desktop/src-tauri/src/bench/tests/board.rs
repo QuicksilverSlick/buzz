@@ -93,7 +93,7 @@ fn render_board_folds_oldest_status_to_fit() {
     assert!(board.contains("buzz: Desktop release failed"));
     let shown = board.matches("Shipped: Reset").count();
     assert!(board.contains(&format!(
-        "\n\nFolded to fit: {0} lines\n- Left off, closed and oldest first: {0} Status. One \
+        "\n\nFolded to fit: {0} lines\n- Left off to fit: {0} Status (closed Status first, then the oldest; Waiting, the lowest in line). One \
          message holds at most 64 KB",
         500 - shown
     )));
@@ -186,7 +186,7 @@ fn render_board_folds_decisions_then_answered_then_waiting() {
     assert!(!board.contains("Answer 000 ") && board.contains("Answer 399 "));
     assert_eq!(board.matches("Wait ").count(), 20);
     assert!(board.contains(&format!(
-        "- Left off, closed and oldest first: 100 Decisions, {} Answered. One",
+        "- Left off to fit: 100 Decisions, {} Answered (closed Status first, then the oldest; Waiting, the lowest in line). One",
         400 - shown
     )));
 
@@ -198,8 +198,8 @@ fn render_board_folds_decisions_then_answered_then_waiting() {
     assert!(!board.contains("Answer ") && board.contains("Wait 000 "));
     assert!(!board.contains("Wait 399 "));
     assert!(board.contains(&format!(
-        "- Left off, closed and oldest first: 100 Decisions, 50 Answered, {} Waiting on \
-         others. One",
+        "- Left off to fit: 100 Decisions, 50 Answered, {} Waiting on others (closed Status first, then the oldest; Waiting, the lowest in line). \
+         One",
         400 - shown
     )));
 }

@@ -374,8 +374,8 @@ fn bad_thread(e: &str) -> bool {
 /// stale or closed out, to become an old post (`replaced`), so only a recovered
 /// orphan nobody touched is ever deleted. Every post made once a card's own id
 /// is known links its thread.
-/// An owner's notice that fails to go again, or the board's post or edit,
-/// lands in `failed`, for lastError, and the rest goes on.
+/// An owner's notice that fails to go again, or the board's post, edit or
+/// the old board's delete, lands in `failed`, for lastError, and the rest goes on.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn publish(
     ctx: &Ctx<'_>,
@@ -487,6 +487,9 @@ pub(super) async fn publish(
         if card.hash == hash || !channel_ready(s, item) {
             continue;
         }
+        // A retiring re-drop (not Current) of a card that already shows its
+        // outcome takes no edit and no watch, so any new text it carries is not
+        // shown on the card.
         if item.validity == item::Validity::Current || same_drop(card, request) {
             super::replaced::receipt(s, &id, now);
         }
