@@ -20,7 +20,7 @@ use message_tags::{
 // ── Constants ────────────────────────────────────────────────────────────────
 
 /// Maximum content size — matches buzz-sdk (64 KiB).
-const MAX_CONTENT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_CONTENT_BYTES: usize = 64 * 1024;
 
 /// Maximum mention count — matches buzz-sdk.
 const MAX_MENTIONS: usize = 50;

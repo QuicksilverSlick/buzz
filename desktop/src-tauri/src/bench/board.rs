@@ -1,17 +1,36 @@
 //! The board: one message in #bench listing every current item, edited in
-//! place each tick. Pure functions, split out of item.rs (the file-size
-//! ratchet).
+//! place each tick, and held under the message cap by folding the oldest
+//! lines. Pure functions, split out of item.rs (the file-size ratchet).
 
 use super::item::*;
 
+/// What the board holds below its `as of` line, the part `board_hash` reads,
+/// so the clock never moves a fold. Sized 10 Dec 2026: 422 items, 338 Status
+/// lines at ~170 bytes (a receipt's link alone is ~110), and a 65,898-byte
+/// board the 64 KiB message cap refused. 56 KiB shows ~330 lines; Needs you
+/// folds only past ~300 open cards, over 10x today's 21.
+/// shortcut: a folded line is only on the desktop Bench page; if the phone
+/// needs every line, split the board across messages.
+pub(crate) const BOARD_MAX_BYTES: usize = 56 * 1024;
+/// Room kept for line 2, the section names and the fold lines themselves.
+const BOARD_RESERVE: usize = 1024;
+// The `as of` line (under 120 bytes) rides above the budget.
+const _: () = assert!(BOARD_MAX_BYTES + 1024 <= crate::events::MAX_CONTENT_BYTES);
+
 /// Board text. Stale and superseded items are folded (not rendered).
 /// `queued`: open cards waiting for a `MAX_CARDS` slot (`BenchState::queued`).
+/// `tail`: the caller's alarm sections, printed last and counted in the
+/// budget. Past `BOARD_MAX_BYTES` it leaves lines off, oldest first: Status,
+/// Decisions, Answered, then the lowest in line of Waiting and Needs you, and
+/// says so. The fold reads only items and `tail`, never the clock, so it
+/// changes the hash only when they change.
 pub(crate) fn render_board(
     items: &[&Item],
     queued: &[String],
     channel: &str,
     hhmm: &str,
     now: u64,
+    tail: &str,
 ) -> String {
     let current = |kind: ItemKind| -> Vec<&Item> {
         items
@@ -31,10 +50,13 @@ pub(crate) fn render_board(
     pending.sort_by_key(|i| rank(i));
     waiting.sort_by_key(|i| rank(i));
     answered.sort_by_key(|i| (i.answer.as_ref().map(|a| a.answered_at), i.id.clone()));
+    // Oldest first, so a fold takes the oldest; shown by area below.
+    // `updated_at` is RFC 3339 UTC to the second, so it sorts as text.
+    let age = |i: &&Item| (i.updated_at.clone(), i.id.clone());
     let mut decisions = current(ItemKind::Decision);
-    decisions.sort_by_key(by_area);
+    decisions.sort_by_key(age);
     let mut status = current(ItemKind::Status);
-    status.sort_by_key(by_area);
+    status.sort_by_key(age);
 
     let mut out = format!(
         "Bench \u{b7} as of {hhmm} \u{b7} needs you: {}",
@@ -46,6 +68,7 @@ pub(crate) fn render_board(
     if !answered.is_empty() {
         out.push_str(&format!(" \u{b7} answered: {}", answered.len()));
     }
+    let line1 = out.len();
     // Line 2, so board_hash sees it: an older board picks it up by edit.
     // Reactions toggle per keycap: untapping the answer before tapping
     // another keeps one pill lit, so an untap never revives an old choice.
@@ -73,10 +96,9 @@ pub(crate) fn render_board(
             .unwrap_or_default()
     };
     // Bullets, not ordinals: a numbered line reads like an option keycap.
-    section(
-        &mut out,
-        "Needs you",
-        pending.iter().map(|i| {
+    let mut need: Vec<String> = pending
+        .iter()
+        .map(|i| {
             format!(
                 "- {} {} ({}) {}",
                 marker(i),
@@ -84,12 +106,11 @@ pub(crate) fn render_board(
                 i.area,
                 target(i)
             )
-        }),
-    );
-    section(
-        &mut out,
-        "Waiting on others",
-        waiting.iter().map(|i| {
+        })
+        .collect();
+    let mut wait: Vec<String> = waiting
+        .iter()
+        .map(|i| {
             let names: Vec<String> = i
                 .stamp
                 .iter()
@@ -104,12 +125,11 @@ pub(crate) fn render_board(
                 names.join(", "),
                 target(i)
             )
-        }),
-    );
-    section(
-        &mut out,
-        &format!("Answered, waiting for action ({})", answered.len()),
-        answered.iter().map(|i| {
+        })
+        .collect();
+    let mut ans: Vec<String> = answered
+        .iter()
+        .map(|i| {
             let a = i.answer.as_ref().expect("answered");
             let opt = i
                 .options
@@ -130,40 +150,115 @@ pub(crate) fn render_board(
                 i.area,
                 a.option + 1
             )
-        }),
-    );
-    section(
-        &mut out,
-        "Decisions",
-        decisions.iter().map(|i| {
+        })
+        .collect();
+    let mut dec: Vec<(&Item, String)> = decisions
+        .iter()
+        .map(|i| {
             let by = if i.writer == MIGRATION_WRITER {
                 "(decided on claude.ai)"
             } else {
                 "(claude)"
             };
-            format!(
+            let line = format!(
                 "- {} {} ({}) {by}{}",
                 marker(i),
                 plain_title(&i.title),
                 i.area,
                 receipt(i)
-            )
-        }),
-    );
-    section(
-        &mut out,
-        "Status",
-        status.iter().map(|i| {
+            );
+            (*i, line)
+        })
+        .collect();
+    let mut stat: Vec<(&Item, String)> = status
+        .iter()
+        .map(|i| {
             let state = i.state.map_or("?", state_name);
-            format!(
+            let line = format!(
                 "- {} {}: {} \u{2014} {state}{}",
                 marker(i),
                 i.area,
                 plain_title(&i.title),
                 receipt(i)
-            )
-        }),
+            );
+            (*i, line)
+        })
+        .collect();
+
+    // Every limit has an alarm: fold to the budget, then say what and why.
+    let size = |v: &mut dyn Iterator<Item = &String>| v.map(|l| l.len() + 1).sum::<usize>();
+    let want = out.len() - line1
+        + BOARD_RESERVE
+        + tail.len()
+        + size(&mut need.iter())
+        + size(&mut wait.iter())
+        + size(&mut ans.iter())
+        + size(&mut dec.iter().map(|(_, l)| l))
+        + size(&mut stat.iter().map(|(_, l)| l));
+    let mut over = want.saturating_sub(BOARD_MAX_BYTES);
+    let mut fold = |lines: &mut dyn Iterator<Item = &String>| {
+        lines
+            .take_while(|l| {
+                let go = over > 0;
+                over = over.saturating_sub(l.len() + 1);
+                go
+            })
+            .count()
+    };
+    let s_off = fold(&mut stat.iter().map(|(_, l)| l));
+    let d_off = fold(&mut dec.iter().map(|(_, l)| l));
+    let a_off = fold(&mut ans.iter());
+    let w_off = fold(&mut wait.iter().rev());
+    let n_off = fold(&mut need.iter().rev());
+    stat.drain(..s_off);
+    dec.drain(..d_off);
+    ans.drain(..a_off);
+    wait.truncate(wait.len() - w_off);
+    need.truncate(need.len() - n_off);
+    stat.sort_by_key(|(i, _)| by_area(i));
+    dec.sort_by_key(|(i, _)| by_area(i));
+    let more = (n_off > 0).then(|| {
+        format!(
+            "- {n_off} more need you, the lowest in line: too many for one message. They \
+             are on the desktop Bench page."
+        )
+    });
+
+    section(&mut out, "Needs you", need.into_iter().chain(more));
+    section(&mut out, "Waiting on others", wait.into_iter());
+    section(
+        &mut out,
+        &format!("Answered, waiting for action ({})", answered.len()),
+        ans.into_iter(),
     );
+    section(&mut out, "Decisions", dec.into_iter().map(|(_, l)| l));
+    section(&mut out, "Status", stat.into_iter().map(|(_, l)| l));
+    let off = s_off + d_off + a_off + w_off;
+    let counts: Vec<String> = [
+        (s_off, "Status"),
+        (d_off, "Decisions"),
+        (a_off, "Answered"),
+        (w_off, "Waiting on others"),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, name)| format!("{n} {name}"))
+    .collect();
+    let why = format!(
+        "- Left off, oldest first: {}. One message holds at most {} KB, so this board stops \
+         at {} KB. Every one is still on the desktop Bench page, and any card it has is still \
+         posted in its channel. If this count keeps growing, closed items are not being \
+         retired.",
+        counts.join(", "),
+        crate::events::MAX_CONTENT_BYTES / 1024,
+        BOARD_MAX_BYTES / 1024
+    );
+    section(
+        &mut out,
+        &format!("Folded to fit: {off} lines"),
+        (off > 0).then_some(why).into_iter(),
+    );
+    out.push_str(tail);
     out
 }
 

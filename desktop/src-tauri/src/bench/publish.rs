@@ -847,13 +847,13 @@ pub(super) async fn publish(
 
     // (e) The board: reposted after any card change or daily, edited in place
     // for a text-only change so it keeps its id and stays newest.
-    let all: Vec<&item::Item> = s.items.values().collect();
-    let mut text = item::render_board(&all, &s.queued, &s.channel_id, hhmm, now);
+    // The alarms go last, inside the board's byte budget (`render_board`).
+    let mut tail = String::new();
     let refused = s
         .channels
         .iter()
         .filter_map(|(ch, c)| Some(format!("- {ch}: {}", c.refused.as_ref()?)));
-    item::section(&mut text, "Cards refused", refused);
+    item::section(&mut tail, "Cards refused", refused);
     // Every limit has an alarm: the cap says what it holds back, and why.
     let n = s.queued.len();
     let why = format!(
@@ -864,12 +864,14 @@ pub(super) async fn publish(
         MAX_CARDS + OVER_CAP
     );
     item::section(
-        &mut text,
+        &mut tail,
         &format!("Card slots: {used} of {MAX_CARDS} in use, {n} queued"),
         (n > 0 || used > MAX_CARDS).then_some(why).into_iter(),
     );
     let old = super::replaced::alarm(s, now);
-    item::section(&mut text, "Old cards", old.into_iter());
+    item::section(&mut tail, "Old cards", old.into_iter());
+    let all: Vec<&item::Item> = s.items.values().collect();
+    let text = item::render_board(&all, &s.queued, &s.channel_id, hhmm, now, &tail);
     let hash = item::board_hash(&text);
     let aged = s
         .board
