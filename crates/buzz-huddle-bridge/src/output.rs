@@ -90,6 +90,9 @@ pub struct Output {
     overflow: bool,
     token: u64,
     floor: bool,
+    /// A floor frame came, or its absence was reported: without one the voice's audio goes nowhere,
+    /// which is said once (Talos sent none until 10 Dec, and nothing said so).
+    floor_known: bool,
     /// Unix ms and level of each frame sent within `echo_ms`.
     sent: VecDeque<(u64, i8)>,
     /// When the last frame sent ends, and the last one with speech.
@@ -115,6 +118,7 @@ impl Output {
             overflow: false,
             token: 0,
             floor: false,
+            floor_known: false,
             sent: VecDeque::new(),
             last_end_ms: 0,
             spoke_end_ms: 0,
@@ -127,6 +131,7 @@ impl Output {
     /// one ends a cut, since it is a new turn. Without the floor nothing queues and what was
     /// queued goes.
     pub fn set_floor(&mut self, holder: Option<&str>, token: u64) {
+        self.floor_known = true;
         if token < self.token {
             return;
         }
@@ -144,6 +149,9 @@ impl Output {
     /// past the queue cap.
     pub fn on_pcm(&mut self, pcm: &[u8]) {
         if !self.floor {
+            if !std::mem::replace(&mut self.floor_known, true) {
+                tracing::warn!("huddle bridge: the voice's audio is coming with no floor, so none of it plays until a floor frame comes");
+            }
             return;
         }
         self.tail_due = false;
@@ -406,6 +414,7 @@ mod tests {
         let mut o = Output::new(ME.into(), Barge::default()).unwrap();
         o.on_pcm(&pcm(100, 0.3));
         assert!(o.queue.is_empty(), "no floor yet");
+        assert!(o.floor_known, "and the drop was said");
         o.set_floor(Some(ME), 5);
         o.on_pcm(&pcm(100, 0.3));
         o.set_floor(None, 4);
