@@ -150,7 +150,7 @@ impl Output {
     pub fn on_pcm(&mut self, pcm: &[u8]) {
         if !self.floor {
             if !std::mem::replace(&mut self.floor_known, true) {
-                tracing::warn!("huddle bridge: the voice's audio came before any floor frame, so none of it plays");
+                tracing::warn!("huddle bridge: the voice's audio is coming with no floor, so none of it plays until a floor frame comes");
             }
             return;
         }

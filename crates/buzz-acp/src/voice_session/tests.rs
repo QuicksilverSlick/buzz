@@ -151,8 +151,8 @@ pub(crate) async fn fake_audio(seen: Seen, owner: String, refuse: Option<&'stati
     format!("ws://{address}")
 }
 
-/// Answers `open` with `refusal`, or `opened`. Once a roster shows audio is joined it sends the
-/// floor, a burst of voice, a bad frame, a ping, a tool and a reseed; after the answers it sends
+/// Answers `open` with `refusal`, or `opened` and the floor. Once a roster shows audio is joined it
+/// sends a burst of voice, a bad frame, a ping, a tool and a reseed; after the answers it sends
 /// `end`, drops the socket if that's `"drop"`, or sends a frame over the cap if it's `"huge"`.
 pub(crate) async fn fake_talos(
     seen: Seen,
@@ -185,6 +185,9 @@ pub(crate) async fn fake_talos(
             None => {
                 let opened = json!({"v": 1, "type": "opened", "lease_id": "l", "expires_at": 1});
                 ws.send(say(opened)).await.unwrap();
+                // As Talos sends it (dreamforge-talos #70): right after `opened`, while the bridge joins.
+                let floor = json!({"v": 1, "type": "floor", "holder": agent, "token": 1});
+                ws.send(say(floor)).await.unwrap();
             }
         }
         while let Some(Ok(message)) = ws.next().await {
@@ -202,7 +205,6 @@ pub(crate) async fn fake_talos(
                 {
                     seen.note("talos:roster");
                     let script = [
-                        say(json!({"v": 1, "type": "floor", "holder": agent, "token": 1})),
                         Message::Binary(vec![0x40; 9_600].into()),
                         say(
                             json!({"v": 1, "type": "notice", "kind": "my pass phrase", "text": ""}),
