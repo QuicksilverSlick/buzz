@@ -10,6 +10,24 @@ const DIR_PREFIX: &str = "buzz-acp-git-";
 /// (and the key inside it) is no longer in use.
 const LOCK_FILE: &str = ".lock";
 
+/// Where `buzz-acp-git-*` folders live. A harness runs for days, and Windows
+/// Storage Sense and Disk Cleanup delete temp files no app has touched for about
+/// a week: in Dec 2026 they took the signer and key out from under an 11-day-old
+/// harness ("cannot spawn git-sign-nostr"). %LOCALAPPDATA% is outside their reach.
+fn key_dir_parent() -> std::io::Result<std::path::PathBuf> {
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+        let dir = std::path::PathBuf::from(local).join("buzz-acp").join("git");
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            std::io::Error::new(error.kind(), format!("creating {}: {error}", dir.display()))
+        })?;
+        return Ok(dir);
+    }
+    // ponytail: unix keeps the temp dir; systemd-tmpfiles (10 days) or macOS TMPDIR
+    // aging could hit a long-lived harness the same way. Move to a state dir if one does.
+    Ok(std::env::temp_dir())
+}
+
 /// Keep this guard alive until the adapter pool has shut down.
 pub(crate) struct GitEnvironment {
     // Declared first so it closes before the directory is removed.
@@ -21,7 +39,13 @@ pub(crate) struct GitEnvironment {
 impl GitEnvironment {
     pub(crate) fn for_config(config: &mut crate::config::Config) -> anyhow::Result<Self> {
         // A killed harness never runs TempDir's Drop, so its key stays behind.
-        remove_stale_dirs(&std::env::temp_dir(), std::time::Duration::from_secs(60));
+        // The temp dir is still swept for folders made before they moved out of it.
+        let min_age = std::time::Duration::from_secs(60);
+        let parent = key_dir_parent()?;
+        remove_stale_dirs(&parent, min_age);
+        if parent != std::env::temp_dir() {
+            remove_stale_dirs(&std::env::temp_dir(), min_age);
+        }
         let environment =
             Self::install(&config.keys, &config.relay_url, &std::env::current_exe()?)?;
         config
@@ -40,7 +64,9 @@ impl GitEnvironment {
     ) -> anyhow::Result<Self> {
         let agent = GitIdentityMode::from_value(std::env::var_os(GIT_IDENTITY_ENV).as_deref())?
             == GitIdentityMode::Agent;
-        let dir = tempfile::Builder::new().prefix(DIR_PREFIX).tempdir()?;
+        let dir = tempfile::Builder::new()
+            .prefix(DIR_PREFIX)
+            .tempdir_in(key_dir_parent()?)?;
         set_owner_only(dir.path())?;
         let lock = std::fs::File::create(dir.path().join(LOCK_FILE))?;
         fs2::FileExt::lock_exclusive(&lock)?;
@@ -875,6 +901,19 @@ mod stale_dir_tests {
             File::create(dir.join(LOCK_FILE)).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn key_folders_live_outside_the_os_temp_cleanup() {
+        let parent = super::key_dir_parent().unwrap();
+        assert!(parent.is_dir());
+        // Windows ages out temp files that a long-running harness never touches again.
+        #[cfg(windows)]
+        assert!(
+            !parent.starts_with(std::env::temp_dir()),
+            "{}",
+            parent.display()
+        );
     }
 
     #[test]
