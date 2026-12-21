@@ -18,6 +18,7 @@ use crate::app_state::AppState;
 use crate::events;
 use crate::secret_store::SecretStore;
 
+mod board;
 mod channels;
 pub(crate) mod commands;
 mod item;
